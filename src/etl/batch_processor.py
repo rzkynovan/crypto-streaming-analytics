@@ -21,15 +21,14 @@ class BatchProcessor:
 
         self.window_minutes = 3
         
-        # Alert thresholds configuration
+        # Alert thresholds configuration (lowered for better detection)
         self.alert_config = {
-            'price_spike_threshold': 3.0,     # 3% price increase (lebih sensitif)
-            'price_drop_threshold': -3.0,     # 3% price decrease
-            'high_volatility_threshold': 1.0,  # 1% volatility (lebih sensitif)
-            'extreme_volatility_threshold': 3.0, # 3% volatility
+            'price_change_threshold': 0.1,    # 0.1% price change
+            'volatility_threshold': 0.01,     # 0.01% volatility
+            'high_volatility_threshold': 1.0, # 1% for high volatility
         }
         
-        self.logger.info("🚀 Enhanced BatchProcessor with Alerts initialized")
+        self.logger.info("🚀 Enhanced BatchProcessor with SCHEMA-COMPLIANT Alerts initialized")
     
     def get_db_connection(self):
         """Create database connection"""
@@ -41,154 +40,162 @@ class BatchProcessor:
             return None
     
     def generate_price_alerts(self, conn, window_start, window_end):
-        """Generate price-based alerts"""
+        """Generate price alerts - FIXED untuk schema yang benar"""
         try:
             cursor = conn.cursor()
             
-            price_alert_query = """
-            INSERT INTO crypto_alerts (
-                coin_id, alert_type, current_price, 
-                threshold_value, percentage_change, message, timestamp
-            )
-            SELECT 
-                coin_id,
-                CASE 
-                    WHEN avg_price_change_24h >= %s THEN 'PRICE_SPIKE'
-                    WHEN avg_price_change_24h <= %s THEN 'PRICE_DROP'
-                END as alert_type,
-                avg_price_usd as current_price,
-                CASE 
-                    WHEN avg_price_change_24h >= %s THEN %s
-                    WHEN avg_price_change_24h <= %s THEN %s
-                END as threshold_value,
-                avg_price_change_24h as percentage_change,
-                CASE 
-                    WHEN avg_price_change_24h >= %s THEN 
-                        coin_id || ' price spiked by ' || ROUND(avg_price_change_24h, 2) || '%'
-                    WHEN avg_price_change_24h <= %s THEN 
-                        coin_id || ' price dropped by ' || ROUND(avg_price_change_24h, 2) || '%'
-                END as message,
-                NOW() as timestamp
-            FROM crypto_aggregated 
-            WHERE window_start = %s
-              AND (avg_price_change_24h >= %s OR avg_price_change_24h <= %s)
-            """
+            # Simple approach: get data first, then insert manually
+            cursor.execute("""
+                SELECT coin_id, avg_price_usd, avg_price_change_24h 
+                FROM crypto_aggregated 
+                WHERE window_start = %s 
+                  AND avg_price_change_24h IS NOT NULL
+            """, (window_start,))
             
-            threshold_high = self.alert_config['price_spike_threshold']
-            threshold_low = self.alert_config['price_drop_threshold']
+            aggregated_data = cursor.fetchall()
+            alerts_created = 0
             
-            cursor.execute(price_alert_query, (
-                threshold_high, threshold_low,  # First CASE
-                threshold_high, threshold_high, threshold_low, threshold_low,  # Threshold CASE
-                threshold_high, threshold_low,  # Message CASE
-                window_start,  # WHERE window_start
-                threshold_high, threshold_low   # WHERE conditions
-            ))
+            for coin_id, current_price, price_change in aggregated_data:
+                # Check if price change meets threshold
+                if abs(price_change) >= self.alert_config['price_change_threshold']:
+                    
+                    alert_type = 'PRICE_SPIKE' if price_change > 0 else 'PRICE_DROP'
+                    threshold_value = self.alert_config['price_change_threshold']
+                    message = f"{coin_id} price {'increased' if price_change > 0 else 'decreased'} by {price_change:.2f}%"
+                    
+                    # Insert dengan semua fields yang sesuai schema
+                    cursor.execute("""
+                        INSERT INTO crypto_alerts (
+                            coin_id, alert_type, current_price, threshold_value, 
+                            percentage_change, message, timestamp
+                        ) VALUES (%s, %s, %s, %s, %s, %s, NOW())
+                    """, (
+                        coin_id,
+                        alert_type, 
+                        current_price,
+                        threshold_value,
+                        price_change,
+                        message
+                    ))
+                    alerts_created += 1
             
-            price_alerts = cursor.rowcount
-            if price_alerts > 0:
-                self.logger.info(f"📢 Generated {price_alerts} price alerts")
+            if alerts_created > 0:
+                self.logger.info(f"📢 Generated {alerts_created} price alerts")
             
             cursor.close()
-            return price_alerts
+            return alerts_created
             
         except Exception as e:
             self.logger.error(f"❌ Price alert generation failed: {e}")
+            import traceback
+            traceback.print_exc()
             return 0
-    
+
     def generate_volatility_alerts(self, conn, window_start, window_end):
-        """Generate volatility-based alerts"""
+        """Generate volatility alerts - FIXED untuk schema yang benar"""
         try:
             cursor = conn.cursor()
             
-            volatility_alert_query = """
-            INSERT INTO crypto_alerts (
-                coin_id, alert_type, current_price, 
-                threshold_value, percentage_change, message, timestamp
-            )
-            SELECT 
-                coin_id,
-                CASE 
-                    WHEN volatility_percentage >= %s THEN 'EXTREME_VOLATILITY'
-                    WHEN volatility_percentage >= %s THEN 'HIGH_VOLATILITY'
-                END as alert_type,
-                avg_price_usd as current_price,
-                CASE 
-                    WHEN volatility_percentage >= %s THEN %s
-                    WHEN volatility_percentage >= %s THEN %s
-                END as threshold_value,
-                volatility_percentage as percentage_change,
-                CASE 
-                    WHEN volatility_percentage >= %s THEN 
-                        coin_id || ' extreme volatility: ' || ROUND(volatility_percentage, 2) || '%'
-                    WHEN volatility_percentage >= %s THEN 
-                        coin_id || ' high volatility: ' || ROUND(volatility_percentage, 2) || '%'
-                END as message,
-                NOW() as timestamp
-            FROM crypto_aggregated 
-            WHERE window_start = %s
-              AND volatility_percentage >= %s
-            """
+            cursor.execute("""
+                SELECT coin_id, avg_price_usd, volatility_percentage 
+                FROM crypto_aggregated 
+                WHERE window_start = %s 
+                  AND volatility_percentage IS NOT NULL
+            """, (window_start,))
             
-            extreme_threshold = self.alert_config['extreme_volatility_threshold']
-            high_threshold = self.alert_config['high_volatility_threshold']
+            aggregated_data = cursor.fetchall()
+            alerts_created = 0
             
-            cursor.execute(volatility_alert_query, (
-                extreme_threshold, high_threshold,  # First CASE
-                extreme_threshold, extreme_threshold, high_threshold, high_threshold,  # Threshold CASE
-                extreme_threshold, high_threshold,  # Message CASE
-                window_start,  # WHERE window_start
-                high_threshold  # WHERE condition (minimum threshold)
-            ))
+            for coin_id, current_price, volatility in aggregated_data:
+                # Check volatility threshold
+                if volatility > self.alert_config['volatility_threshold']:
+                    
+                    # Determine alert type based on volatility level
+                    if volatility >= self.alert_config['high_volatility_threshold']:
+                        alert_type = 'HIGH_VOLATILITY'
+                        threshold_value = self.alert_config['high_volatility_threshold']
+                    else:
+                        alert_type = 'VOLATILITY_DETECTED'
+                        threshold_value = self.alert_config['volatility_threshold']
+                    
+                    message = f"{coin_id} showing {volatility:.3f}% volatility"
+                    
+                    cursor.execute("""
+                        INSERT INTO crypto_alerts (
+                            coin_id, alert_type, current_price, threshold_value,
+                            percentage_change, message, timestamp
+                        ) VALUES (%s, %s, %s, %s, %s, %s, NOW())
+                    """, (
+                        coin_id,
+                        alert_type,
+                        current_price, 
+                        threshold_value,
+                        volatility,
+                        message
+                    ))
+                    alerts_created += 1
             
-            volatility_alerts = cursor.rowcount
-            if volatility_alerts > 0:
-                self.logger.info(f"📊 Generated {volatility_alerts} volatility alerts")
+            if alerts_created > 0:
+                self.logger.info(f"📊 Generated {alerts_created} volatility alerts")
             
             cursor.close()
-            return volatility_alerts
+            return alerts_created
             
         except Exception as e:
             self.logger.error(f"❌ Volatility alert generation failed: {e}")
+            import traceback
+            traceback.print_exc()
             return 0
-    
+
     def generate_trend_alerts(self, conn, window_start, window_end):
-        """Generate trend change alerts"""
+        """Generate trend alerts - FIXED untuk schema yang benar"""
         try:
             cursor = conn.cursor()
             
-            trend_alert_query = """
-            INSERT INTO crypto_alerts (
-                coin_id, alert_type, current_price, message, timestamp
-            )
-            SELECT 
-                coin_id,
-                'TREND_CHANGE' as alert_type,
-                avg_price_usd as current_price,
-                coin_id || ' trend is now ' || price_trend || 
-                ' (volatility: ' || ROUND(volatility_percentage, 1) || '%)' as message,
-                NOW() as timestamp
-            FROM crypto_aggregated 
-            WHERE window_start = %s
-              AND price_trend IN ('STRONG_BULLISH', 'STRONG_BEARISH')
-            """
+            cursor.execute("""
+                SELECT coin_id, avg_price_usd, price_trend, avg_price_change_24h 
+                FROM crypto_aggregated 
+                WHERE window_start = %s 
+                  AND price_trend IS NOT NULL
+            """, (window_start,))
             
-            cursor.execute(trend_alert_query, (window_start,))
+            aggregated_data = cursor.fetchall()  
+            alerts_created = 0
             
-            trend_alerts = cursor.rowcount
-            if trend_alerts > 0:
-                self.logger.info(f"📈 Generated {trend_alerts} trend alerts")
+            for coin_id, current_price, price_trend, price_change in aggregated_data:
+                # Generate alert for significant trends
+                if price_trend in ['BULLISH', 'BEARISH', 'STRONG_BULLISH', 'STRONG_BEARISH']:
+                    
+                    alert_type = 'TREND_CHANGE'
+                    message = f"{coin_id} trend is {price_trend} with {price_change:.2f}% change"
+                    
+                    cursor.execute("""
+                        INSERT INTO crypto_alerts (
+                            coin_id, alert_type, current_price, message, timestamp
+                        ) VALUES (%s, %s, %s, %s, NOW())
+                    """, (
+                        coin_id,
+                        alert_type,
+                        current_price,
+                        message
+                    ))
+                    alerts_created += 1
+            
+            if alerts_created > 0:
+                self.logger.info(f"📈 Generated {alerts_created} trend alerts")
             
             cursor.close()
-            return trend_alerts
+            return alerts_created
             
         except Exception as e:
             self.logger.error(f"❌ Trend alert generation failed: {e}")
+            import traceback
+            traceback.print_exc()
             return 0
     
     def run_etl_batch(self):
-        """Run ETL batch process with Alerts"""
-        start_time = time_module.time()  # ← FIX: Use renamed module
+        """Run ETL batch process with SCHEMA-COMPLIANT Alerts"""
+        start_time = time_module.time()
         
         window_end = datetime.now()
         window_start = window_end - timedelta(minutes=self.window_minutes)
@@ -202,7 +209,21 @@ class BatchProcessor:
         try:
             cursor = conn.cursor()
             
-            # Check raw data
+            # ✅ STEP 1: Check if this time window already processed (prevent duplicates)
+            duplicate_check = """
+            SELECT COUNT(*) FROM crypto_aggregated 
+            WHERE window_start >= %s AND window_start < %s
+            """
+            cursor.execute(duplicate_check, (window_start, window_end))
+            existing_count = cursor.fetchone()[0]
+            
+            if existing_count > 0:
+                self.logger.warning(f"⚠️ Window {window_start.strftime('%H:%M:%S')} already processed ({existing_count} records). Skipping.")
+                cursor.close()
+                conn.close()
+                return False
+            
+            # Check raw data availability
             check_query = "SELECT COUNT(*) FROM crypto_raw WHERE timestamp >= %s AND timestamp < %s"
             cursor.execute(check_query, (window_start, window_end))
             raw_count = cursor.fetchone()[0]
@@ -215,7 +236,11 @@ class BatchProcessor:
             
             self.logger.info(f"📤 Processing {raw_count} raw records")
             
-            # Run aggregation
+            # ✅ STEP 2: Use EXACT time windows (fixed precision)
+            window_start_rounded = window_start.replace(second=0, microsecond=0)
+            window_end_rounded = window_end.replace(second=0, microsecond=0)
+            
+            # ✅ STEP 3: Run aggregation with ROUNDED timestamps
             aggregation_query = """
             INSERT INTO crypto_aggregated (
                 coin_id, avg_price_usd, max_price_usd, min_price_usd, 
@@ -257,24 +282,27 @@ class BatchProcessor:
             GROUP BY coin_id HAVING COUNT(*) > 0
             """
             
-            cursor.execute(aggregation_query, (window_start, window_end, window_start, window_end))
+            cursor.execute(aggregation_query, (
+                window_start_rounded, window_end_rounded, 
+                window_start, window_end
+            ))
             aggregations = cursor.rowcount
             conn.commit()
             
-            self.logger.info(f"✅ Created {aggregations} aggregations")
+            self.logger.info(f"✅ Created {aggregations} aggregations for window {window_start_rounded.strftime('%H:%M')}")
             
-            # Generate alerts
+            # ✅ STEP 4: Generate alerts with SCHEMA-COMPLIANT functions
             total_alerts = 0
             if aggregations > 0:
-                total_alerts += self.generate_price_alerts(conn, window_start, window_end)
-                total_alerts += self.generate_volatility_alerts(conn, window_start, window_end)
-                total_alerts += self.generate_trend_alerts(conn, window_start, window_end)
+                total_alerts += self.generate_price_alerts(conn, window_start_rounded, window_end_rounded)
+                total_alerts += self.generate_volatility_alerts(conn, window_start_rounded, window_end_rounded)
+                total_alerts += self.generate_trend_alerts(conn, window_start_rounded, window_end_rounded)
                 conn.commit()
             
-            processing_time = time_module.time() - start_time  # ← FIX: Use renamed module
+            processing_time = time_module.time() - start_time
             self.logger.info(f"🎯 Batch completed in {processing_time:.2f}s: {aggregations} aggregations, {total_alerts} alerts")
             
-            # Show sample results if alerts generated
+            # ✅ STEP 5: Show sample results if alerts generated
             if total_alerts > 0:
                 cursor.execute("""
                     SELECT coin_id, alert_type, ROUND(current_price, 2), 
@@ -283,7 +311,7 @@ class BatchProcessor:
                     FROM crypto_alerts 
                     WHERE timestamp >= %s 
                     ORDER BY timestamp DESC LIMIT 3
-                """, (window_start,))
+                """, (window_start_rounded,))
                 
                 recent_alerts = cursor.fetchall()
                 self.logger.info("🚨 Recent alerts:")
@@ -291,12 +319,31 @@ class BatchProcessor:
                     coin, alert_type, price, change, alert_time = alert
                     self.logger.info(f"   {alert_time} - {coin}: {alert_type} (${price}, {change}%)")
             
+            # ✅ STEP 6: Show aggregation summary
+            cursor.execute("""
+                SELECT coin_id, 
+                       ROUND(avg_price_usd, 2) as avg_price,
+                       ROUND(volatility_percentage, 3) as vol_pct,
+                       price_trend
+                FROM crypto_aggregated 
+                WHERE window_start = %s 
+                ORDER BY volatility_percentage DESC
+            """, (window_start_rounded,))
+            
+            agg_summary = cursor.fetchall()
+            self.logger.info("📊 Aggregation summary:")
+            for summary in agg_summary[:3]:  # Show top 3
+                coin, price, vol, trend = summary
+                self.logger.info(f"   {coin}: ${price}, vol:{vol}%, {trend}")
+            
             cursor.close()
             conn.close()
             return True
             
         except Exception as e:
             self.logger.error(f"❌ ETL + Alerts failed: {e}")
+            import traceback
+            traceback.print_exc()
             if conn:
                 conn.rollback()
                 conn.close()
@@ -304,26 +351,34 @@ class BatchProcessor:
     
     def start_scheduler(self):
         """Start the ETL + Alerts scheduler"""
-        self.logger.info("⏰ Starting ETL + Alerts scheduler (every 3 minutes)...")
+        self.logger.info("⏰ Starting SCHEMA-COMPLIANT ETL + Alerts scheduler (every 3 minutes)...")
         
+        # Schedule ETL to run every 3 minutes
         schedule.every(3).minutes.do(self.run_etl_batch)
         
-        self.logger.info("🎯 Running initial ETL + Alerts batch...")
+        self.logger.info("🎯 Running initial SCHEMA-COMPLIANT ETL + Alerts batch...")
         self.run_etl_batch()
         
         try:
             while True:
                 schedule.run_pending()
-                time_module.sleep(1)  # ← FIX: Use renamed module
+                time_module.sleep(1)
         except KeyboardInterrupt:
             self.logger.info("🛑 ETL + Alerts scheduler stopped by user")
         except Exception as e:
             self.logger.error(f"💥 Scheduler crashed: {e}")
+            import traceback
+            traceback.print_exc()
 
 if __name__ == "__main__":
+    # Setup logging dengan format yang lebih detail
     logging.basicConfig(
         level=logging.INFO,
-        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+        handlers=[
+            logging.FileHandler('output/logs/etl.log'),
+            logging.StreamHandler()
+        ]
     )
     
     processor = BatchProcessor()
